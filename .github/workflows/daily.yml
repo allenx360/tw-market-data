@@ -48,6 +48,19 @@ jobs:
           git fetch origin data
           git worktree add -B data _data_worktree origin/data
 
+      - name: Catch up missing close files (last 7 days)
+        if: ${{ inputs.date == '' }}
+        continue-on-error: true
+        env:
+          PYTHONPATH: src:.
+        run: |
+          # 已存在的日期會自動跳過；補抓到目標日期為止（不含還沒收盤的當天）
+          if [ "$(TZ=Asia/Taipei date +%-H)" -lt 15 ]; then end_off=1; else end_off=0; fi
+          start="$(TZ=Asia/Taipei date -d '7 days ago' +%F)"
+          end="$(TZ=Asia/Taipei date -d "${end_off} days ago" +%F)"
+          echo "補抓 $start ~ $end"
+          python -u -m tw_market_data backfill --data-dir _data_worktree --start "$start" --end "$end" --datasets close
+
       - name: Run daily pipeline
         env:
           PYTHONPATH: src:.
@@ -56,14 +69,25 @@ jobs:
         run: |
           args=(daily --data-dir _data_worktree)
           if [ -n "$INPUT_DATE" ]; then
-            args+=(--date "$INPUT_DATE")
+            target="$INPUT_DATE"
+          else
+            # GitHub 排程可能延遲好幾小時；台灣時間 15:00 前執行時，當天還沒有收盤資料，改抓前一天
+            if [ "$(TZ=Asia/Taipei date +%-H)" -lt 15 ]; then
+              target="$(TZ=Asia/Taipei date -d yesterday +%F)"
+            else
+              target="$(TZ=Asia/Taipei date +%F)"
+            fi
           fi
+          echo "目標日期：$target"
+          args+=(--date "$target")
           if [ "$INPUT_FORCE" = "true" ]; then
             args+=(--force)
           fi
           python -u -m tw_market_data "${args[@]}"
 
       - name: Commit and push changes to data branch
+        # 即使前面有資料集失敗，已經抓到的檔案也照樣寫回
+        if: ${{ !cancelled() }}
         run: |
           cd _data_worktree
           git config user.name "github-actions[bot]"
